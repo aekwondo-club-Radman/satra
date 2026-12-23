@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ساترا</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0f1115;color:#eee;font-family:Tahoma,sans-serif;line-height:1.8}
+main{max-width:600px;margin:auto;padding:12px 12px 90px}
+input,textarea,select,button{width:100%;font:inherit;padding:10px;margin:4px 0;border-radius:10px;border:1px solid #333;background:#1a1d24;color:#eee}
+button{background:#2f6fed;border:0;cursor:pointer}
+button.alt{background:#2a2e37}
+.card{background:#171a20;border:1px solid #2a2e37;border-radius:14px;padding:12px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.late{border-color:#e5484d}
+small{color:#9aa}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;gap:4px;padding:8px;background:#171a20}
+nav button{font-size:12px;background:#2a2e37}
+nav button.on{background:#2f6fed}
+.row{display:flex;gap:6px}
+</style>
+</head>
+<body>
+<main id="app">در حال بارگذاری…</main>
+<nav id="nav" hidden></nav>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script>
+// ===== این دو خط را با مقادیر پروژه خودتان عوض کنید =====
+const SUPABASE_URL = "https://zpgnqpbyrtfrthloczat.supabase.co";
+const SUPABASE_KEY = "sb_publishable_jR8woU3VaZT1Cr1XgMDgzQ_vs7p6bX-";
+// =========================================================
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = d => d ? new Date(d).toLocaleString("fa-IR", {dateStyle:"medium", timeStyle:"short"}) : "بدون مهلت";
+const iso = v => v ? new Date(v).toISOString() : null;
+const late = (d, done) => d && !done && new Date(d) < new Date();
+const STATUS = {open:"باز", submitted:"در انتظار بررسی", approved:"تأیید شد", rejected:"رد شد", revision:"نیاز به اصلاح"};
+
+let db, me, users = [], tab = "notes";
+
+function check({data, error}) {
+  if (error) { alert("خطا: " + error.message); throw error; }
+  return data;
+}
+const name = id => users.find(u => u.id === id)?.full_name ?? "—";
+
+async function start() {
+  if (!SUPABASE_URL.startsWith("http")) { $("app").textContent = "ابتدا آدرس و کلید Supabase را در فایل index.html وارد کنید."; return; }
+  if (!window.supabase) { $("app").textContent = "کتابخانه‌ها بارگذاری نشدند. اینترنت را بررسی کنید."; return; }
+  db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  const { data:{ session } } = await db.auth.getSession();
+  if (!session) return loginPage();
+  users = check(await db.from("profiles").select("*"));
+  me = users.find(u => u.id === session.user.id);
+  show(tab);
+  remind();
+}
+
+function loginPage() {
+  $("nav").hidden = true;
+  $("app").innerHTML = `<h2>ورود به ساترا</h2>
+    <input id="fn" placeholder="نام و نام خانوادگی (فقط برای ثبت‌نام)">
+    <input id="em" type="email" placeholder="ایمیل" dir="ltr">
+    <input id="pw" type="password" placeholder="رمز (حداقل ۶ حرف)" dir="ltr">
+    <button id="in">ورود</button>
+    <button id="up" class="alt">ثبت‌نام</button>`;
+  $("in").onclick = async () => { check(await db.auth.signInWithPassword({email:$("em").value, password:$("pw").value})); start(); };
+  $("up").onclick = async () => {
+    const d = check(await db.auth.signUp({email:$("em").value, password:$("pw").value, options:{data:{full_name:$("fn").value}}}));
+    d.session ? start() : alert("ایمیل خود را تأیید کنید و سپس وارد شوید.");
+  };
+}
+
+async function show(t) {
+  tab = t;
+  const tabs = [["notes","دفتر من"],["com","تعهدات"],["inbox","پاسخ‌ها"],["log","سوابق"]];
+  if (me.role === "admin") tabs.push(["admin","کاربران"]);
+  $("nav").hidden = false;
+  $("nav").innerHTML = tabs.map(([k,v]) => `<button data-t="${k}" class="${k===t?"on":""}">${v}</button>`).join("");
+  $("nav").querySelectorAll("button").forEach(b => b.onclick = () => show(b.dataset.t));
+  await ({notes, com, inbox, log, admin})[t]();
+}
+
+// ---------- دفتر من ----------
+async function notes() {
+  const list = check(await db.from("notes").select("*").order("done").order("due_at"));
+  $("app").innerHTML = `<h2>دفتر من</h2>
+    <input id="t" placeholder="عنوان">
+    <textarea id="b" placeholder="توضیحات"></textarea>
+    <small>سررسید</small><input id="d" type="datetime-local">
+    <button id="add">افزودن</button>` +
+    list.map(n => `<div class="card ${late(n.due_at,n.done)?"late":""}"><b>${n.done?"✅ ":""}${esc(n.title)}</b>
+${esc(n.body)}
+<small>${fmt(n.due_at)}</small>
+<div class="row"><button class="alt" data-done="${n.id}" data-v="${n.done}">${n.done?"بازگشایی":"انجام شد"}</button><button class="alt" data-del="${n.id}">حذف</button></div></div>`).join("");
+  $("add").onclick = async () => {
+    if (!$("t").value.trim()) return alert("عنوان را بنویسید");
+    check(await db.from("notes").insert({title:$("t").value, body:$("b").value, due_at:iso($("d").value)}));
+    notes();
+  };
+  document.querySelectorAll("[data-done]").forEach(x => x.onclick = async () => {
+    check(await db.from("notes").update({done: x.dataset.v !== "true"}).eq("id", x.dataset.done)); notes();
+  });
+  document.querySelectorAll("[data-del]").forEach(x => x.onclick = async () => {
+    if (confirm("حذف شود؟")) { check(await db.from("notes").delete().eq("id", x.dataset.del)); notes(); }
+  });
+}
+
+const card = (c, extra="") => `<div class="card ${late(c.due_at, c.status==="approved"||c.status==="rejected")?"late":""}"><b>${esc(c.title)}</b> — ${STATUS[c.status]}
+${esc(c.details)}
+<small>از ${esc(name(c.creator))} به ${esc(name(c.assignee))}
+مهلت: ${fmt(c.due_at)}</small>
+${c.report ? "گزارش: " + esc(c.report) : ""}
+${c.reply ? "پاسخ: " + esc(c.reply) : ""}${extra}</div>`;
+
+const getCommitments = async () => check(await db.from("commitments").select("*").order("created_at", {ascending:false}));
+
+// ---------- تعهدات ----------
+async function com() {
+  const list = await getCommitments();
+  $("app").innerHTML = `<h2>تعهدات</h2>
+    <input id="t" placeholder="عنوان تعهد">
+    <textarea id="b" placeholder="توضیحات"></textarea>
+    <small>ارجاع به</small><select id="a">${users.map(u => `<option value="${u.id}">${esc(u.full_name)}</option>`).join("")}</select>
+    <small>مهلت</small><input id="d" type="datetime-local">
+    <button id="add">ایجاد تعهد</button>` +
+    list.map(c => card(c, c.assignee===me.id && (c.status==="open"||c.status==="revision")
+      ? `<textarea id="r${c.id}" placeholder="متن گزارش"></textarea><button data-send="${c.id}">ارسال گزارش</button>` : "")).join("");
+  $("add").onclick = async () => {
+    if (!$("t").value.trim()) return alert("عنوان را بنویسید");
+    check(await db.from("commitments").insert({title:$("t").value, details:$("b").value, assignee:$("a").value, due_at:iso($("d").value)}));
+    com();
+  };
+  document.querySelectorAll("[data-send]").forEach(x => x.onclick = async () => {
+    const txt = $("r" + x.dataset.send).value.trim();
+    if (!txt) return alert("متن گزارش را بنویسید");
+    check(await db.rpc("submit_report", {cid:+x.dataset.send, txt})); com();
+  });
+}
+
+// ---------- صندوق پاسخ‌ها ----------
+async function inbox() {
+  const list = (await getCommitments()).filter(c => c.creator===me.id && c.status==="submitted");
+  $("app").innerHTML = `<h2>صندوق پاسخ‌ها</h2>` + (list.map(c => card(c,
+    `<textarea id="n${c.id}" placeholder="توضیح شما (اختیاری)"></textarea><div class="row">
+    <button data-id="${c.id}" data-v="approved">تأیید</button>
+    <button class="alt" data-id="${c.id}" data-v="revision">اصلاح</button>
+    <button class="alt" data-id="${c.id}" data-v="rejected">رد</button></div>`)).join("") || "<p>گزارشی در انتظار نیست.</p>");
+  document.querySelectorAll("[data-id]").forEach(x => x.onclick = async () => {
+    check(await db.rpc("review", {cid:+x.dataset.id, decision:x.dataset.v, txt:$("n"+x.dataset.id).value})); inbox();
+  });
+}
+
+// ---------- سوابق و خروجی Excel ----------
+async function log() {
+  const list = await getCommitments();
+  const hist = check(await db.from("history").select("*").order("created_at", {ascending:false}));
+  const title = id => list.find(c => c.id===id)?.title ?? "";
+  const rows = hist.map(h => ({"تاریخ":fmt(h.created_at), "تعهد":title(h.commitment_id), "کاربر":name(h.actor),
+    "اقدام": h.action==="open" ? "ایجاد" : h.action==="submitted" ? "ارسال گزارش" : STATUS[h.action], "توضیح":h.note ?? ""}));
+  $("app").innerHTML = `<h2>سوابق و گزارش‌ها</h2><button id="x">خروجی Excel</button><button id="out" class="alt">خروج از حساب</button>` +
+    rows.map(r => `<div class="card"><b>${esc(r["اقدام"])}</b> — ${esc(r["تعهد"])}
+${esc(r["توضیح"])}
+<small>${esc(r["کاربر"])} | ${r["تاریخ"]}</small></div>`).join("");
+  $("x").onclick = () => {
+    if (!window.XLSX) return alert("کتابخانه Excel بارگذاری نشد");
+    const wb = XLSX.utils.book_new();
+    wb.Workbook = {Views:[{RTL:true}]};
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(list.map(c => ({"عنوان":c.title, "ایجادکننده":name(c.creator),
+      "مسئول":name(c.assignee), "مهلت":fmt(c.due_at), "وضعیت":STATUS[c.status], "گزارش":c.report ?? "", "پاسخ":c.reply ?? ""}))), "تعهدات");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "تاریخچه");
+    XLSX.writeFile(wb, "satra.xlsx");
+  };
+  $("out").onclick = async () => { await db.auth.signOut(); loginPage(); };
+}
+
+// ---------- مدیریت کاربران ----------
+async function admin() {
+  users = check(await db.from("profiles").select("*").order("full_name"));
+  $("app").innerHTML = `<h2>کاربران</h2>` + users.map(u => `<div class="card"><b>${esc(u.full_name)}</b> — ${u.role==="admin"?"مدیر":"کاربر"}
+${u.id===me.id ? "" : `<button class="alt" data-u="${u.id}" data-r="${u.role==="admin"?"user":"admin"}">${u.role==="admin"?"تبدیل به کاربر":"تبدیل به مدیر"}</button>`}</div>`).join("");
+  document.querySelectorAll("[data-u]").forEach(x => x.onclick = async () => {
+    check(await db.rpc("set_role", {uid:x.dataset.u, new_role:x.dataset.r})); admin();
+  });
+}
+
+// یادآوری: هنگام باز کردن برنامه، موارد عقب‌افتاده یا نزدیک (۲۴ ساعت) را نشان می‌دهد
+async function remind() {
+  const soon = d => d && new Date(d) - Date.now() < 86400000;
+  const n = check(await db.from("notes").select("*").eq("done", false)).filter(x => soon(x.due_at));
+  const c = (await getCommitments()).filter(x => (x.assignee===me.id||x.creator===me.id) && ["open","revision","submitted"].includes(x.status) && soon(x.due_at));
+  const all = [...n, ...c];
+  if (all.length) alert("⏰ یادآوری:\n" + all.map(x => "• " + x.title + " — " + fmt(x.due_at)).join("\n"));
+}
+
+start();
+</script>
+</body>
+</html>
